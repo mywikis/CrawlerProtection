@@ -629,7 +629,7 @@ class CrawlerProtectionService {
 			$default = (bool)$this->userOptionsLookup->getBoolOption( $user, 'diffonly' );
 		}
 
-		return (bool)$request->getBool( 'diffonly', $default );
+		return $request->getBool( 'diffonly', $default );
 	}
 
 	/**
