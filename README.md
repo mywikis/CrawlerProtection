@@ -31,6 +31,24 @@ addresses in `$wgCrawlerProtectionAllowedIPs` are always permitted.
   `curl -s "[YOURWIKI]api.php?action=query&meta=siteinfo&siprop=specialpagealiases&format=json" | jq -r '.query.specialpagealiases[].aliases[]' | sort`
   Of course certain Specials MUST be allowed like Special:Login so do not block
   everything.
+* `$wgCrawlerProtectedSpecialPageParams` - array mapping special page names to
+  lists of query parameters (default: `[]`). Anonymous users are denied access
+  to a listed special page only when the request carries at least one of its
+  parameters with a non-empty value; the page stays available otherwise. This
+  is for pages that are useful as a whole but whose parameterized views are
+  being enumerated by crawlers, such as single log entries at
+  `Special:Log?logid=N`. Special page names are matched like in
+  `$wgCrawlerProtectedSpecialPages` (case-insensitive, `Special:` prefix
+  optional); parameter names are matched exactly. A single string is accepted
+  in place of a one-element list. Malformed entries are logged and ignored.
+  `Special:Redirect/logid/N` redirects to `Special:Log?logid=N` and is therefore
+  covered as well. Requests without a title, such as `index.php?logid=N`, never
+  reach a special page and can be covered by also adding the parameter to
+  `$wgCrawlerProtectedQueryParams`:
+  ```php
+  $wgCrawlerProtectedSpecialPageParams = [ 'Log' => [ 'logid' ] ];
+  $wgCrawlerProtectedQueryParams = [ 'target', 'logid' ];
+  ```
 * `$wgCrawlerProtectedActions` - array of MediaWiki action names to block for
   anonymous users (default: `[ 'history' ]`). Removing `'history'` from this
   list disables protection of the history-listing page but does not affect
@@ -42,6 +60,40 @@ addresses in `$wgCrawlerProtectionAllowedIPs` are always permitted.
   anonymous access to those URLs. This setting is independent of
   `$wgCrawlerProtectedActions`, so you can protect revisions/diffs without
   protecting the history listing page, or vice versa.
+* `$wgCrawlerProtectionProtectDiffs` - controls diffs separately from old
+  revisions (default: `'inherit'`). A string, one of:
+  * `'inherit'` - diffs follow `$wgCrawlerProtectionProtectRevisions`, exactly as
+    in earlier versions: `type=revision`, `diff=` and `oldid=` are denied
+    together. Only a positive `diff=` or `oldid=` counts, so a URL such as
+    `?title=Foo&diff=prev` without an `oldid` is not denied in this mode.
+  * `'always'` - diffs are always denied for anonymous users.
+  * `'never'` - diffs are never denied by this rule.
+  * `'unlessdiffonly'` - diffs are allowed only when MediaWiki renders them
+    without the full revision below them (the "diff only" view), which is the
+    expensive part of a diff request. Whether that is the case is decided the
+    way MediaWiki itself does: the `diffonly` query parameter if present,
+    otherwise the `diffonly` user preference. Because
+    `$wgDefaultUserOptions['diffonly']` defaults to `0` and anyone can append
+    `&diffonly=0` to a URL, diff links only stay allowed if you set the default
+    to `1`, and a crawler that adds `&diffonly=0` is denied.
+
+  Any other value is logged as a warning and treated as `'always'`.
+
+  With any mode other than `'inherit'`, requests are classified by their query
+  parameters alone, never by `action`. A request with a `diff` parameter, of any
+  value (including `prev`, `next` and `cur`, and including those without an
+  `oldid`), is a diff and is handled by this setting; its `oldid` is only the
+  other side of the comparison. This also covers the history compare form,
+  which submits `action=historysubmit&type=revision&diff=...&oldid=...`. Any
+  other request with a positive `oldid` or `type=revision` is an old-revision
+  view and is denied if `$wgCrawlerProtectionProtectRevisions` is `true`.
+
+  To block rendered old revisions but allow cheap diffs:
+  ```php
+  $wgCrawlerProtectionProtectRevisions = true;
+  $wgCrawlerProtectionProtectDiffs = 'unlessdiffonly';
+  $wgDefaultUserOptions['diffonly'] = 1; // optional: makes plain diff links diff-only
+  ```
 * `$wgCrawlerProtectedQueryParams` - array of special-page query parameters
   that are denied for anonymous users when the request has no `title`
   parameter, or an empty one (default: `[ 'target' ]`). A request such as

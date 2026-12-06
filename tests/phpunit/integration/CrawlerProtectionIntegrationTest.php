@@ -72,6 +72,8 @@ class CrawlerProtectionIntegrationTest extends MediaWikiIntegrationTestCase {
 			'CrawlerProtectedSpecialPages'         => [ 'whatlinkshere', 'recentchangeslinked' ],
 			'CrawlerProtectedQueryParams'          => [ 'target' ],
 			'CrawlerProtectionAllowedIPs'          => [],
+			'CrawlerProtectedSpecialPageParams'    => [],
+			'CrawlerProtectionProtectDiffs'        => 'inherit',
 			'CrawlerProtectionProtectRevisions'    => true,
 			'CrawlerProtectionTreatTempUsersAsAnon' => false,
 			'CrawlerProtectionTrustXForwardedFor'  => false,
@@ -155,7 +157,8 @@ class CrawlerProtectionIntegrationTest extends MediaWikiIntegrationTestCase {
 			new HookRunner( $this->getServiceContainer()->getHookContainer() ),
 			// false = web-request mode — not CLI
 			false,
-			LoggerFactory::getInstance( 'CrawlerProtection' )
+			LoggerFactory::getInstance( 'CrawlerProtection' ),
+			$this->getServiceContainer()->getUserOptionsLookup()
 		);
 	}
 

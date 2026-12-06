@@ -7,6 +7,7 @@ use MediaWiki\Extension\CrawlerProtection\CrawlerProtectionService;
 use MediaWiki\Extension\CrawlerProtection\Hook\CrawlerProtectionShouldDenyHook;
 use MediaWiki\Extension\CrawlerProtection\ResponseFactory;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
 /**
@@ -61,6 +62,10 @@ class CrawlerProtectionServiceTest extends TestCase {
 	 * @param bool $treatTempUsersAsAnon
 	 * @param callable[] $shouldDenyHandlers Handlers for CrawlerProtectionShouldDeny
 	 * @param bool $trustXForwardedFor
+	 * @param string|mixed $protectDiffs Value of CrawlerProtectionProtectDiffs
+	 * @param array|mixed $specialPageParams Value of CrawlerProtectedSpecialPageParams
+	 * @param mixed|null $userOptionsLookup
+	 * @param LoggerInterface|null $logger
 	 * @return CrawlerProtectionService
 	 */
 	private function buildService(
@@ -75,7 +80,11 @@ class CrawlerProtectionServiceTest extends TestCase {
 		array $protectedRestPaths = [],
 		bool $treatTempUsersAsAnon = false,
 		array $shouldDenyHandlers = [],
-		bool $trustXForwardedFor = false
+		bool $trustXForwardedFor = false,
+		$protectDiffs = 'inherit',
+		$specialPageParams = [],
+		$userOptionsLookup = null,
+		?LoggerInterface $logger = null
 	): CrawlerProtectionService {
 		$options = new ServiceOptions(
 			CrawlerProtectionService::CONSTRUCTOR_OPTIONS,
@@ -89,6 +98,8 @@ class CrawlerProtectionServiceTest extends TestCase {
 				'CrawlerProtectionProtectRevisions' => $protectRevisions,
 				'CrawlerProtectionTreatTempUsersAsAnon' => $treatTempUsersAsAnon,
 				'CrawlerProtectionTrustXForwardedFor' => $trustXForwardedFor,
+				'CrawlerProtectedSpecialPageParams' => $specialPageParams,
+				'CrawlerProtectionProtectDiffs' => $protectDiffs,
 			]
 		);
 
@@ -101,7 +112,8 @@ class CrawlerProtectionServiceTest extends TestCase {
 			$responseFactory,
 			$hookRunner,
 			$cliMode,
-			new NullLogger()
+			$logger ?? new NullLogger(),
+			$userOptionsLookup
 		);
 	}
 
@@ -1387,6 +1399,8 @@ class CrawlerProtectionServiceTest extends TestCase {
 				'CrawlerProtectionProtectRevisions' => true,
 				'CrawlerProtectionTreatTempUsersAsAnon' => false,
 				'CrawlerProtectionTrustXForwardedFor' => false,
+				'CrawlerProtectedSpecialPageParams' => [],
+				'CrawlerProtectionProtectDiffs' => 'inherit',
 			]
 		);
 		$service = new CrawlerProtectionService(
@@ -1421,6 +1435,8 @@ class CrawlerProtectionServiceTest extends TestCase {
 				'CrawlerProtectionProtectRevisions' => true,
 				'CrawlerProtectionTreatTempUsersAsAnon' => false,
 				'CrawlerProtectionTrustXForwardedFor' => false,
+				'CrawlerProtectedSpecialPageParams' => [],
+				'CrawlerProtectionProtectDiffs' => 'inherit',
 			]
 		);
 		$service = new CrawlerProtectionService(
@@ -1460,6 +1476,8 @@ class CrawlerProtectionServiceTest extends TestCase {
 				'CrawlerProtectionProtectRevisions' => true,
 				'CrawlerProtectionTreatTempUsersAsAnon' => false,
 				'CrawlerProtectionTrustXForwardedFor' => false,
+				'CrawlerProtectedSpecialPageParams' => [],
+				'CrawlerProtectionProtectDiffs' => 'inherit',
 			]
 		);
 		$service = new CrawlerProtectionService(
@@ -1472,6 +1490,583 @@ class CrawlerProtectionServiceTest extends TestCase {
 
 		$this->assertTrue( $service->isProtectedSpecialPage( 'WhatLinksHere' ) );
 		$this->assertFalse( $service->isProtectedSpecialPage( 'Search' ) );
+	}
+
+	// ---------------------------------------------------------------
+	// CrawlerProtectionProtectDiffs tests
+	// ---------------------------------------------------------------
+
+	/**
+	 * Build a request mock whose getVal() and getBool() read from the given
+	 * query parameters, like a real WebRequest.
+	 *
+	 * @param array $params
+	 * @return \PHPUnit\Framework\MockObject\MockObject
+	 */
+	private function newParamRequest( array $params ) {
+		$request = $this->createMock( self::$webRequestClassName );
+		$request->method( 'getVal' )->willReturnCallback(
+			static function ( $name, $default = null ) use ( $params ) {
+				return $params[$name] ?? $default;
+			}
+		);
+		$request->method( 'getBool' )->willReturnCallback(
+			static function ( $name, $default = false ) use ( $params ) {
+				return (bool)( $params[$name] ?? $default );
+			}
+		);
+		return $request;
+	}
+
+	/**
+	 * Build a stand-in for UserOptionsLookup, which is not autoloadable here.
+	 *
+	 * @param bool $diffOnly Value of the "diffonly" user option
+	 * @return mixed
+	 */
+	private function newUserOptionsLookup( bool $diffOnly ) {
+		return new class( $diffOnly ) {
+			/** @var bool */
+			private bool $diffOnly;
+
+			/**
+			 * @param bool $diffOnly
+			 */
+			public function __construct( bool $diffOnly ) {
+				$this->diffOnly = $diffOnly;
+			}
+
+			/**
+			 * @param mixed $user
+			 * @param string $option
+			 * @return bool
+			 */
+			public function getBoolOption( $user, string $option ): bool {
+				return $option === 'diffonly' && $this->diffOnly;
+			}
+		};
+	}
+
+	/**
+	 * Build an anonymous or registered user mock.
+	 *
+	 * @param bool $registered
+	 * @return \PHPUnit\Framework\MockObject\MockObject
+	 */
+	private function newUserMock( bool $registered = false ) {
+		$user = $this->createMock( self::$userClassName );
+		$user->method( 'isRegistered' )->willReturn( $registered );
+		return $user;
+	}
+
+	/**
+	 * @covers ::isProtectedRevisionRequest
+	 * @dataProvider provideProtectDiffsCases
+	 *
+	 * @param string $mode
+	 * @param bool $protectRevisions
+	 * @param array $params
+	 * @param bool|null $diffOnlyOption Null for no UserOptionsLookup
+	 * @param bool $expectedDeny
+	 */
+	public function testIsProtectedRevisionRequest(
+		string $mode,
+		bool $protectRevisions,
+		array $params,
+		?bool $diffOnlyOption,
+		bool $expectedDeny
+	) {
+		$lookup = $diffOnlyOption === null ? null : $this->newUserOptionsLookup( $diffOnlyOption );
+		$service = $this->buildService(
+			[], [ 'history' ], [], null, $protectRevisions, [ 'target' ], false,
+			[], [], false, [], false, $mode, [], $lookup
+		);
+
+		$this->assertSame(
+			$expectedDeny,
+			$service->isProtectedRevisionRequest( $this->newUserMock(), $this->newParamRequest( $params ) )
+		);
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provideProtectDiffsCases(): array {
+		$compare = [
+			'action' => 'historysubmit', 'type' => 'revision', 'diff' => '5', 'oldid' => '4',
+		];
+		return [
+			'inherit: diff=prev without oldid is still allowed (legacy)' =>
+				[ 'inherit', true, [ 'diff' => 'prev' ], null, false ],
+			'inherit: diff=5 denied' => [ 'inherit', true, [ 'diff' => '5' ], null, true ],
+			'inherit: oldid denied' => [ 'inherit', true, [ 'oldid' => '4' ], null, true ],
+			'inherit: ProtectRevisions=false allows all' =>
+				[ 'inherit', false, [ 'diff' => '5', 'oldid' => '4', 'type' => 'revision' ], null, false ],
+			'inherit: mode is case-insensitive and trimmed' =>
+				[ ' Inherit ', true, [ 'diff' => 'prev' ], null, false ],
+
+			'always: diff and oldid denied' => [ 'always', true, [ 'diff' => '5', 'oldid' => '4' ], null, true ],
+			'always: diff=prev denied' => [ 'always', true, [ 'diff' => 'prev' ], null, true ],
+			'always: empty diff denied' => [ 'always', true, [ 'diff' => '' ], null, true ],
+			'always: oldid alone denied when revisions protected' =>
+				[ 'always', true, [ 'oldid' => '4' ], null, true ],
+			'always: oldid alone allowed when revisions unprotected' =>
+				[ 'always', false, [ 'oldid' => '4' ], null, false ],
+			'always: diff denied when revisions unprotected' =>
+				[ 'always', false, [ 'diff' => '5', 'oldid' => '4' ], null, true ],
+			'always: plain view allowed' => [ 'always', true, [], null, false ],
+			'always: oldid=0 allowed' => [ 'always', true, [ 'oldid' => '0' ], null, false ],
+			'always: type=revision denied' => [ 'always', true, [ 'type' => 'revision' ], null, true ],
+
+			'never: diff allowed with revisions protected' =>
+				[ 'never', true, [ 'diff' => '5', 'oldid' => '4' ], null, false ],
+			'never: diff=prev allowed' => [ 'never', true, [ 'diff' => 'prev' ], null, false ],
+			'never: oldid alone denied' => [ 'never', true, [ 'oldid' => '4' ], null, true ],
+			'never: oldid alone allowed when unprotected' => [ 'never', false, [ 'oldid' => '4' ], null, false ],
+			'never: history compare form allowed' => [ 'never', true, $compare, null, false ],
+			'never: type=revision alone denied' => [ 'never', true, [ 'type' => 'revision' ], null, true ],
+
+			'unlessdiffonly: diffonly=1 allowed' =>
+				[ 'unlessdiffonly', true, [ 'diff' => '5', 'oldid' => '4', 'diffonly' => '1' ], false, false ],
+			'unlessdiffonly: diffonly=0 denied even if option is true' =>
+				[ 'unlessdiffonly', true, [ 'diff' => '5', 'oldid' => '4', 'diffonly' => '0' ], true, true ],
+			'unlessdiffonly: user option true allows' =>
+				[ 'unlessdiffonly', true, [ 'diff' => '5', 'oldid' => '4' ], true, false ],
+			'unlessdiffonly: user option false denies' =>
+				[ 'unlessdiffonly', true, [ 'diff' => '5', 'oldid' => '4' ], false, true ],
+			'unlessdiffonly: no lookup denies' =>
+				[ 'unlessdiffonly', true, [ 'diff' => '5' ], null, true ],
+			'unlessdiffonly: diff=prev with diffonly=1 allowed' =>
+				[ 'unlessdiffonly', true, [ 'diff' => 'prev', 'diffonly' => '1' ], null, false ],
+			'unlessdiffonly: oldid alone denied' =>
+				[ 'unlessdiffonly', true, [ 'oldid' => '4' ], true, true ],
+			'unlessdiffonly: oldid alone allowed when unprotected' =>
+				[ 'unlessdiffonly', false, [ 'oldid' => '4' ], true, false ],
+			'unlessdiffonly: compare form with diffonly=1 allowed' =>
+				[ 'unlessdiffonly', true, $compare + [ 'diffonly' => '1' ], false, false ],
+			'unlessdiffonly: compare form without diffonly denied' =>
+				[ 'unlessdiffonly', true, $compare, false, true ],
+			'unlessdiffonly: diffs allowed even when unprotected revisions and diffonly' =>
+				[ 'unlessdiffonly', false, [ 'diff' => '5', 'diffonly' => '1' ], null, false ],
+		];
+	}
+
+	/**
+	 * @covers ::checkPerformAction
+	 * @covers ::isProtectedRevisionRequest
+	 */
+	public function testCheckPerformActionHonoursProtectDiffsNever() {
+		$output = $this->createMock( self::$outputPageClassName );
+		$responseFactory = $this->createMock( ResponseFactory::class );
+		$responseFactory->expects( $this->never() )->method( 'denyAccess' );
+
+		$service = $this->buildService(
+			[], [ 'history' ], [], $responseFactory, true, [ 'target' ], false,
+			[], [], false, [], false, 'never'
+		);
+		$request = $this->newParamRequest( [ 'diff' => '5', 'oldid' => '4' ] );
+
+		$this->assertTrue( $service->checkPerformAction( $output, $this->newUserMock(), $request ) );
+	}
+
+	/**
+	 * The history compare form submits action=historysubmit, which is not a
+	 * protected action, so it is classified by its parameters only.
+	 *
+	 * @covers ::checkPerformAction
+	 */
+	public function testCheckPerformActionDeniesCompareFormWhenDiffsAlways() {
+		$output = $this->createMock( self::$outputPageClassName );
+		$responseFactory = $this->createMock( ResponseFactory::class );
+		$responseFactory->expects( $this->once() )->method( 'denyAccess' )->with( $output );
+
+		$service = $this->buildService(
+			[], [ 'history' ], [], $responseFactory, false, [ 'target' ], false,
+			[], [], false, [], false, 'always'
+		);
+		$request = $this->newParamRequest( [
+			'action' => 'historysubmit', 'type' => 'revision', 'diff' => '5', 'oldid' => '4',
+		] );
+
+		$this->assertFalse( $service->checkPerformAction( $output, $this->newUserMock(), $request ) );
+	}
+
+	/**
+	 * @covers ::checkPerformAction
+	 * @dataProvider provideBypassModes
+	 *
+	 * @param string $mode
+	 */
+	public function testProtectDiffsModesAreBypassedByRegisteredUser( string $mode ) {
+		$output = $this->createMock( self::$outputPageClassName );
+		$responseFactory = $this->createMock( ResponseFactory::class );
+		$responseFactory->expects( $this->never() )->method( 'denyAccess' );
+
+		$service = $this->buildService(
+			[], [ 'history' ], [], $responseFactory, true, [ 'target' ], false,
+			[], [], false, [], false, $mode, [], $this->newUserOptionsLookup( false )
+		);
+		$request = $this->newParamRequest( [ 'diff' => '5', 'oldid' => '4' ] );
+
+		$this->assertTrue( $service->checkPerformAction( $output, $this->newUserMock( true ), $request ) );
+	}
+
+	/**
+	 * @covers ::checkPerformAction
+	 * @dataProvider provideBypassModes
+	 *
+	 * @param string $mode
+	 */
+	public function testProtectDiffsModesAreBypassedByAllowedIP( string $mode ) {
+		$output = $this->createMock( self::$outputPageClassName );
+		$responseFactory = $this->createMock( ResponseFactory::class );
+		$responseFactory->expects( $this->never() )->method( 'denyAccess' );
+
+		$service = $this->buildService(
+			[], [ 'history' ], [ '10.0.0.0/8' ], $responseFactory, true, [ 'target' ], false,
+			[], [], false, [], false, $mode, [], $this->newUserOptionsLookup( false )
+		);
+		$request = $this->createMock( self::$webRequestClassName );
+		$request->method( 'getIP' )->willReturn( '10.1.2.3' );
+		$request->method( 'getVal' )->willReturnMap( [
+			[ 'diff', null, '5' ],
+			[ 'oldid', null, '4' ],
+		] );
+
+		$this->assertTrue( $service->checkPerformAction( $output, $this->newUserMock(), $request ) );
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provideBypassModes(): array {
+		return [
+			'inherit' => [ 'inherit' ],
+			'always' => [ 'always' ],
+			'never' => [ 'never' ],
+			'unlessdiffonly' => [ 'unlessdiffonly' ],
+		];
+	}
+
+	/**
+	 * @covers ::__construct
+	 * @covers ::isProtectedRevisionRequest
+	 * @dataProvider provideInvalidProtectDiffsValues
+	 *
+	 * @param mixed $value
+	 */
+	public function testInvalidProtectDiffsLogsWarningAndFailsClosed( $value ) {
+		$logger = $this->createMock( LoggerInterface::class );
+		$logger->expects( $this->once() )->method( 'warning' )
+			->with( $this->stringContains( 'CrawlerProtectionProtectDiffs' ) );
+
+		$service = $this->buildService(
+			[], [ 'history' ], [], null, false, [ 'target' ], false,
+			[], [], false, [], false, $value, [], null, $logger
+		);
+
+		$this->assertTrue( $service->isProtectedRevisionRequest(
+			$this->newUserMock(),
+			$this->newParamRequest( [ 'diff' => '5' ] )
+		) );
+		$this->assertFalse( $service->isProtectedRevisionRequest(
+			$this->newUserMock(),
+			$this->newParamRequest( [ 'oldid' => '4' ] )
+		), 'oldid alone follows ProtectRevisions (false here)' );
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provideInvalidProtectDiffsValues(): array {
+		return [
+			'unknown string' => [ 'sometimes' ],
+			'empty string' => [ '' ],
+			'bool' => [ true ],
+			'array' => [ [ 'always' ] ],
+			'null' => [ null ],
+		];
+	}
+
+	/**
+	 * @covers ::__construct
+	 */
+	public function testValidProtectDiffsLogsNoWarning() {
+		$logger = $this->createMock( LoggerInterface::class );
+		$logger->expects( $this->never() )->method( 'warning' );
+
+		$this->buildService(
+			[], [], [], null, true, [], false, [], [], false, [], false,
+			'UnlessDiffOnly', [], null, $logger
+		);
+	}
+
+	/**
+	 * The user option lookup must not be consulted when the request carries an
+	 * explicit diffonly parameter.
+	 *
+	 * @covers ::isProtectedRevisionRequest
+	 */
+	public function testUserOptionNotConsultedWhenDiffonlyParamPresent() {
+		$lookup = new class() {
+			/** @var int */
+			public int $calls = 0;
+
+			/**
+			 * @param mixed $user
+			 * @param string $option
+			 * @return bool
+			 */
+			public function getBoolOption( $user, string $option ): bool {
+				$this->calls++;
+				return true;
+			}
+		};
+		$service = $this->buildService(
+			[], [], [], null, true, [], false, [], [], false, [], false,
+			'unlessdiffonly', [], $lookup
+		);
+
+		$service->isProtectedRevisionRequest(
+			$this->newUserMock(),
+			$this->newParamRequest( [ 'diff' => '5', 'diffonly' => '0' ] )
+		);
+		$this->assertSame( 0, $lookup->calls );
+
+		$service->isProtectedRevisionRequest(
+			$this->newUserMock(),
+			$this->newParamRequest( [ 'diff' => '5' ] )
+		);
+		$this->assertSame( 1, $lookup->calls );
+	}
+
+	// ---------------------------------------------------------------
+	// CrawlerProtectedSpecialPageParams tests
+	// ---------------------------------------------------------------
+
+	/**
+	 * Run checkSpecialPage() and report whether access was denied.
+	 *
+	 * @param CrawlerProtectionService $service
+	 * @param string $page
+	 * @param array $params
+	 * @param bool $registered
+	 * @param string $ip
+	 * @return bool True if denied
+	 */
+	private function isSpecialPageDenied(
+		CrawlerProtectionService $service,
+		string $page,
+		array $params,
+		bool $registered = false,
+		string $ip = '192.0.2.1'
+	): bool {
+		$output = $this->createMock( self::$outputPageClassName );
+		$request = $this->newParamRequest( $params );
+		$request->method( 'getIP' )->willReturn( $ip );
+
+		return !$service->checkSpecialPage( $page, $output, $this->newUserMock( $registered ), $request );
+	}
+
+	/**
+	 * Build a service that protects only Special:Log?logid.
+	 *
+	 * @param mixed $params
+	 * @param array $allowedIPs
+	 * @param callable[] $handlers
+	 * @param LoggerInterface|null $logger
+	 * @return CrawlerProtectionService
+	 */
+	private function buildLogidService(
+		$params = [ 'Log' => [ 'logid' ] ],
+		array $allowedIPs = [],
+		array $handlers = [],
+		?LoggerInterface $logger = null
+	): CrawlerProtectionService {
+		return $this->buildService(
+			[], [], $allowedIPs, null, true, [ 'target' ], false, [], [], false, $handlers,
+			false, 'inherit', $params, null, $logger
+		);
+	}
+
+	/**
+	 * @covers ::checkSpecialPage
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testSpecialPageParamDeniesAnonymousWithParam() {
+		$service = $this->buildLogidService();
+		$this->assertTrue( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '5' ] ) );
+	}
+
+	/**
+	 * @covers ::checkSpecialPage
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testSpecialPageParamAllowsWithoutParam() {
+		$service = $this->buildLogidService();
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Log', [ 'type' => 'delete' ] ) );
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Log', [] ) );
+	}
+
+	/**
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testSpecialPageParamIgnoresEmptyAndBlankValues() {
+		$service = $this->buildLogidService();
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '' ] ) );
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '  ' ] ) );
+		$this->assertTrue( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '0' ] ) );
+	}
+
+	/**
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testSpecialPageParamAppliesOnlyToConfiguredPage() {
+		$service = $this->buildLogidService();
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Search', [ 'logid' => '5' ] ) );
+	}
+
+	/**
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testSpecialPageParamNameMatchingIsCaseSensitive() {
+		$service = $this->buildLogidService();
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Log', [ 'LogID' => '5' ] ) );
+	}
+
+	/**
+	 * @covers ::checkSpecialPage
+	 */
+	public function testSpecialPageParamAllowsRegisteredUser() {
+		$service = $this->buildLogidService();
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '5' ], true ) );
+	}
+
+	/**
+	 * @covers ::checkSpecialPage
+	 */
+	public function testSpecialPageParamAllowsAllowlistedIP() {
+		$service = $this->buildLogidService( [ 'Log' => [ 'logid' ] ], [ '192.0.2.0/24' ] );
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '5' ] ) );
+		$this->assertTrue(
+			$this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '5' ], false, '198.51.100.1' )
+		);
+	}
+
+	/**
+	 * @covers ::__construct
+	 * @covers ::hasProtectedSpecialPageParam
+	 * @dataProvider provideSpecialPageParamKeys
+	 *
+	 * @param string $key Configured key
+	 * @param string $page Requested special page name
+	 */
+	public function testSpecialPageParamKeyIsNormalized( string $key, string $page ) {
+		$service = $this->buildLogidService( [ $key => [ 'logid' ] ] );
+		$this->assertTrue( $this->isSpecialPageDenied( $service, $page, [ 'logid' => '5' ] ) );
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provideSpecialPageParamKeys(): array {
+		return [
+			'exact' => [ 'Log', 'Log' ],
+			'lowercase key' => [ 'log', 'Log' ],
+			'uppercase key' => [ 'LOG', 'log' ],
+			'Special: prefix' => [ 'Special:Log', 'Log' ],
+			'localized prefix' => [ 'Spezial:Log', 'Log' ],
+		];
+	}
+
+	/**
+	 * @covers ::__construct
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testSpecialPageParamAcceptsSingleStringValue() {
+		$service = $this->buildLogidService( [ 'Log' => 'logid' ] );
+		$this->assertTrue( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '5' ] ) );
+	}
+
+	/**
+	 * @covers ::__construct
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testSpecialPageParamMergesDuplicateKeysAndMultipleParams() {
+		$service = $this->buildLogidService( [
+			'Log' => [ 'logid' ],
+			'Special:Log' => [ 'offset', 'logid' ],
+		] );
+		$this->assertTrue( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '5' ] ) );
+		$this->assertTrue( $this->isSpecialPageDenied( $service, 'Log', [ 'offset' => '1' ] ) );
+	}
+
+	/**
+	 * @covers ::__construct
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testSpecialPageParamNonArrayConfigWarnsAndIsIgnored() {
+		$logger = $this->createMock( LoggerInterface::class );
+		$logger->expects( $this->once() )->method( 'warning' )
+			->with( $this->stringContains( '{configKey}' ), [ 'configKey' => 'CrawlerProtectedSpecialPageParams' ] );
+
+		$service = $this->buildLogidService( 'logid', [], [], $logger );
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '5' ] ) );
+	}
+
+	/**
+	 * @covers ::__construct
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testSpecialPageParamBadKeysAndValuesWarnAndAreSkipped() {
+		$logger = $this->createMock( LoggerInterface::class );
+		$logger->expects( $this->exactly( 3 ) )->method( 'warning' );
+
+		$service = $this->buildLogidService(
+			[
+				// Non-string key
+				0 => [ 'logid' ],
+				// Value that is neither a string nor an array
+				'Block' => 42,
+				// Mixed list: the string survives, the non-string is dropped
+				'Log' => [ 'logid', 7, null ],
+			],
+			[],
+			[],
+			$logger
+		);
+
+		$this->assertTrue( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '5' ] ) );
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Block', [ 'logid' => '5' ] ) );
+	}
+
+	/**
+	 * @covers ::hasProtectedSpecialPageParam
+	 */
+	public function testHasProtectedSpecialPageParamHandlesNullRequest() {
+		$service = $this->buildLogidService();
+		$this->assertFalse( $service->hasProtectedSpecialPageParam( 'Log', null ) );
+	}
+
+	/**
+	 * @covers ::checkSpecialPage
+	 */
+	public function testSpecialPageParamHookReceivesNameAndCanOverride() {
+		$seen = [];
+		$allow = static function ( $user, $request, $entryPoint, $page, &$shouldDeny ) use ( &$seen ) {
+			$seen[] = [ $page, $shouldDeny ];
+			$shouldDeny = false;
+		};
+		$service = $this->buildLogidService( [ 'Log' => [ 'logid' ] ], [], [ $allow ] );
+
+		$this->assertFalse( $this->isSpecialPageDenied( $service, 'Log', [ 'logid' => '5' ] ) );
+		$this->assertSame( [ [ 'Log', true ] ], $seen );
+
+		$deny = static function ( $user, $request, $entryPoint, $page, &$shouldDeny ) {
+			$shouldDeny = true;
+		};
+		$service = $this->buildLogidService( [ 'Log' => [ 'logid' ] ], [], [ $deny ] );
+		$this->assertTrue( $this->isSpecialPageDenied( $service, 'Log', [] ) );
 	}
 
 	// ---------------------------------------------------------------
