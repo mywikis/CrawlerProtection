@@ -67,7 +67,9 @@ addresses in `$wgCrawlerProtectionAllowedIPs` are always permitted.
     together. Only a positive `diff=` or `oldid=` counts, so a URL such as
     `?title=Foo&diff=prev` without an `oldid` is not denied in this mode.
   * `'always'` - diffs are always denied for anonymous users.
-  * `'never'` - diffs are never denied by this rule.
+  * `'never'` - diffs are never denied by this rule. Unless the diff-only view
+    is in effect, a diff renders the full revision below it, so
+    `'unlessdiffonly'` is usually the better choice.
   * `'unlessdiffonly'` - diffs are allowed only when MediaWiki renders them
     without the full revision below them (the "diff only" view), which is the
     expensive part of a diff request. Whether that is the case is decided the
@@ -79,14 +81,17 @@ addresses in `$wgCrawlerProtectionAllowedIPs` are always permitted.
 
   Any other value is logged as a warning and treated as `'always'`.
 
-  With any mode other than `'inherit'`, requests are classified by their query
-  parameters alone, never by `action`. A request with a `diff` parameter, of any
-  value (including `prev`, `next` and `cur`, and including those without an
-  `oldid`), is a diff and is handled by this setting; its `oldid` is only the
-  other side of the comparison. This also covers the history compare form,
-  which submits `action=historysubmit&type=revision&diff=...&oldid=...`. Any
-  other request with a positive `oldid` or `type=revision` is an old-revision
-  view and is denied if `$wgCrawlerProtectionProtectRevisions` is `true`.
+  With any mode other than `'inherit'`, a request is a diff only if it has a
+  `diff` parameter, of any value (including `prev`, `next` and `cur`, and
+  including those without an `oldid`), and its `action` is absent, empty, or
+  one that MediaWiki renders diffs for: a plain view, `action=render`, or the
+  history compare form's `action=historysubmit` (which submits
+  `type=revision&diff=...&oldid=...`). Such a request is handled by this
+  setting, and its `oldid` is only the other side of the comparison. With any
+  other action, such as `raw` or `edit`, MediaWiki ignores `diff` and shows the
+  `oldid` revision, so the `oldid` is checked as an old-revision view instead:
+  a positive `oldid` or `type=revision` is denied if
+  `$wgCrawlerProtectionProtectRevisions` is `true`.
 
   To block rendered old revisions but allow cheap diffs:
   ```php

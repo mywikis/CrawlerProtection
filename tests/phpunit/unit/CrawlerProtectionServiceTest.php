@@ -1648,6 +1648,52 @@ class CrawlerProtectionServiceTest extends TestCase {
 				[ 'unlessdiffonly', true, $compare, false, true ],
 			'unlessdiffonly: diffs allowed even when unprotected revisions and diffonly' =>
 				[ 'unlessdiffonly', false, [ 'diff' => '5', 'diffonly' => '1' ], null, false ],
+			'never: action=raw with oldid and diff denied' =>
+				[ 'never', true, [ 'action' => 'raw', 'oldid' => '5', 'diff' => '1' ], false, true ],
+			'never: action=edit with oldid and diff denied' =>
+				[ 'never', true, [ 'action' => 'edit', 'oldid' => '5', 'diff' => '1' ], false, true ],
+			'never: action=render diff allowed' =>
+				[ 'never', true, [ 'action' => 'render', 'diff' => '5', 'oldid' => '4' ], false, false ],
+			'never: action=VIEW diff allowed' =>
+				[ 'never', true, [ 'action' => 'VIEW', 'diff' => '5', 'oldid' => '4' ], false, false ],
+			'never: action=historysubmit compare allowed' =>
+				[
+					'never', true,
+					[ 'action' => 'historysubmit', 'type' => 'revision', 'diff' => '5', 'oldid' => '4' ],
+					false, false,
+				],
+			'unlessdiffonly: action=raw with oldid and diff denied' =>
+				[
+					'unlessdiffonly', true,
+					[ 'action' => 'raw', 'oldid' => '5', 'diff' => '1', 'diffonly' => '1' ],
+					false, true,
+				],
+			'unlessdiffonly: action=edit with oldid and diff denied' =>
+				[
+					'unlessdiffonly', true,
+					[ 'action' => 'edit', 'oldid' => '5', 'diff' => '1', 'diffonly' => '1' ],
+					false, true,
+				],
+			'unlessdiffonly: action=render diff allowed' =>
+				[
+					'unlessdiffonly', true,
+					[ 'action' => 'render', 'diff' => '5', 'oldid' => '4', 'diffonly' => '1' ],
+					false, false,
+				],
+			'unlessdiffonly: action=VIEW diff allowed' =>
+				[
+					'unlessdiffonly', true,
+					[ 'action' => 'VIEW', 'diff' => '5', 'oldid' => '4', 'diffonly' => '1' ],
+					false, false,
+				],
+			'unlessdiffonly: action=historysubmit compare allowed' =>
+				[
+					'unlessdiffonly', true,
+					$compare + [ 'diffonly' => '1' ],
+					false, false,
+				],
+			'never: action=raw with diff and no oldid allowed' =>
+				[ 'never', true, [ 'action' => 'raw', 'diff' => '5' ], null, false ],
 		];
 	}
 

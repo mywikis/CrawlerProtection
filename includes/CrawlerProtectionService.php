@@ -45,6 +45,12 @@ use Wikimedia\IPUtils;
  */
 class CrawlerProtectionService {
 
+	/**
+	 * Lowercase values of the "action" parameter for which MediaWiki honours
+	 * "diff". An empty or missing action is a plain view as well.
+	 */
+	private const DIFF_ACTIONS = [ 'view', 'render', 'historysubmit' ];
+
 	/** @var string[] List of constructor options this class accepts */
 	public const CONSTRUCTOR_OPTIONS = [
 		'CrawlerProtectedActions',
@@ -210,14 +216,20 @@ class CrawlerProtectionService {
 	 *
 	 * With $wgCrawlerProtectionProtectDiffs set to "inherit" (the default),
 	 * type=revision, diff>0 and oldid>0 are treated alike and governed solely by
-	 * $wgCrawlerProtectionProtectRevisions. In every other mode the request is
-	 * classified by its parameters alone (never by "action", since the history
-	 * compare form submits action=historysubmit&type=revision&diff=...&oldid=...):
+	 * $wgCrawlerProtectionProtectRevisions. In every other mode:
 	 *
-	 * - Any request carrying a "diff" parameter is a diff request, whatever its
-	 *   value (including "prev", "next" and "cur"). Its "oldid" parameter is only
-	 *   the other side of the comparison and is ignored. Diff requests are denied
-	 *   according to the configured mode.
+	 * - A request is a diff request if it carries a "diff" parameter, whatever its
+	 *   value (including "prev", "next" and "cur"), AND its "action" is missing,
+	 *   empty, or (case-insensitively) one of the diff-capable actions in
+	 *   DIFF_ACTIONS: view, render and historysubmit. MediaWiki only honours
+	 *   "diff" for those view-type actions (ActionFactory maps historysubmit, the
+	 *   history compare form's action, to view). For a diff request "oldid" is
+	 *   only the other side of the comparison and is ignored, and the request is
+	 *   denied according to the configured mode.
+	 * - With any other action (raw, edit, extension actions such as PDF export),
+	 *   "diff" is ignored by MediaWiki, which renders or serves the "oldid"
+	 *   revision regardless. Treating those as diffs would let them bypass
+	 *   revision protection, so they fall through to the next rule.
 	 * - Otherwise a request with a positive "oldid" or type=revision is an
 	 *   old-revision request, denied if $wgCrawlerProtectionProtectRevisions is true.
 	 *
@@ -240,7 +252,11 @@ class CrawlerProtectionService {
 			);
 		}
 
-		if ( $request->getVal( 'diff' ) !== null ) {
+		$action = $request->getVal( 'action' );
+		$isDiffAction = $action === null || $action === ''
+			|| in_array( strtolower( $action ), self::DIFF_ACTIONS, true );
+
+		if ( $isDiffAction && $request->getVal( 'diff' ) !== null ) {
 			switch ( $this->protectDiffsMode ) {
 				case 'never':
 					return false;
