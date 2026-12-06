@@ -1,7 +1,7 @@
 {
     "name": "CrawlerProtection",
     "author": "[https://mywikis.com MyWikis LLC]",
-    "version": "1.7.0",
+    "version": "1.8.0",
     "url": "https://www.mediawiki.org/wiki/Extension:CrawlerProtection",
     "descriptionmsg": "crawlerprotection-desc",
     "type": "hook",
@@ -44,6 +44,10 @@
             ],
             "merge_strategy": "provide_default"
         },
+        "CrawlerProtectedSpecialPageParams": {
+            "value": {},
+            "merge_strategy": "provide_default"
+        },
         "CrawlerProtectedQueryParams": {
             "value": [
                 "target"
@@ -72,6 +76,9 @@
         },
         "CrawlerProtectionProtectRevisions": {
             "value": true
+        },
+        "CrawlerProtectionProtectDiffs": {
+            "value": "inherit"
         },
         "CrawlerProtectionTreatTempUsersAsAnon": {
             "value": false

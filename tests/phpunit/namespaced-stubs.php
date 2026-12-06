@@ -178,6 +178,10 @@ namespace MediaWiki\Request {
 			return $default;
 		}
 
+		public function getBool( $name, $default = false ) {
+			return (bool)$this->getVal( $name, $default );
+		}
+
 		public function getIP(): string {
 			return '127.0.0.1';
 		}
